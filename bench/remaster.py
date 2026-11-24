@@ -35,6 +35,12 @@ INSTALL_ARGS = ("autoinstall", "ds=nocloud", "console=tty0", "console=ttyS0,1152
 # The live for recover: the seed and the serial console, no autoinstall.
 LIVE_ARGS = ("ds=nocloud", "console=tty0", "console=ttyS0,115200n8")
 DROPPED_ARGS = frozenset({"splash"})
+# The live also drops quiet: the Secure Boot proof reads the kernel's
+# "secureboot: Secure boot enabled", an info-level line quiet keeps off the
+# console, from the host's serial log. The install keeps quiet: its kernel
+# line is read from the installed system's boot, whose command line the
+# install's late-commands write.
+DROPPED_FOR: dict[tuple[str, ...], frozenset[str]] = {LIVE_ARGS: DROPPED_ARGS | {"quiet"}}
 
 
 class RemasterError(Exception):
@@ -43,7 +49,8 @@ class RemasterError(Exception):
 
 def _edit_linux_line(line: str, args: tuple[str, ...]) -> str:
     indent = line[: len(line) - len(line.lstrip())]
-    tokens = [t for t in line.split() if t not in DROPPED_ARGS]
+    dropped = DROPPED_FOR.get(args, DROPPED_ARGS)
+    tokens = [t for t in line.split() if t not in dropped]
     added = [a for a in args if a not in tokens]
     cut = tokens.index("---") if "---" in tokens else len(tokens)
     return indent + " ".join(tokens[:cut] + added + tokens[cut:])
@@ -52,8 +59,9 @@ def _edit_linux_line(line: str, args: tuple[str, ...]) -> str:
 def edit_grub_cfg(text: str, args: tuple[str, ...] = INSTALL_ARGS, timeout_s: int = 1) -> str:
     """
     The first menu entry's ``linux`` line with ``args`` added and ``splash``
-    dropped, and every ``set timeout=`` set to ``timeout_s``. Refuses a
-    file with no menu entry holding a ``linux`` line, rather than guess.
+    dropped (``quiet`` too for the live's), and every ``set timeout=`` set to
+    ``timeout_s``. Refuses a file with no menu entry holding a ``linux``
+    line, rather than guess.
     """
     lines = text.splitlines(keepends=False)
     in_entry = False

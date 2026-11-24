@@ -895,6 +895,7 @@ def run_zark(  # pylint: disable=too-many-arguments
     with run.keep("commands.log").open("a", encoding="utf-8") as f:
         f.write(" ".join(argv) + "\n")
     path = run.keep("zark", f"{where}-{command}.transcript")
+    # Outlives this call only until _ended() below.
     proc = subprocess.Popen(  # pylint: disable=consider-using-with
         argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
     )
@@ -1107,17 +1108,7 @@ def zark_recover(run: Run, passphrase: str, m: qemu.Machine) -> None:
     )
     text = console.clean(output).decode("utf-8", "replace")
     run.anchored, not_anchored = zarkcheck.anchored_by_recover(text)
-    run.checks(
-        "zark-recover",
-        [
-            check,
-            Check(
-                "anchored",
-                run.anchored > 0 and not not_anchored,
-                f"{run.anchored} anchored; not anchored: {', '.join(not_anchored) or 'none'}",
-            ),
-        ],
-    )
+    run.checks("zark-recover", [check, zarkcheck.anchored_check(run.anchored, not_anchored)])
 
 
 def collect_live(run: Run) -> None:

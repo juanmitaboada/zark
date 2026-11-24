@@ -130,6 +130,12 @@ def anchored_by_recover(transcript: str) -> tuple[int, list[str]]:
     return (int(counts[-1]) if counts else 0), not_anchored
 
 
+def anchored_check(anchored: int, not_anchored: list[str]) -> Check:
+    """recover anchored some datasets for the drive, and none failed to be."""
+    detail = f"{anchored} anchored; not anchored: {', '.join(not_anchored) or 'none'}"
+    return Check("anchored", anchored > 0 and not not_anchored, detail)
+
+
 def anchor_pattern(guid: str) -> re.Pattern[str]:
     """
     A drive's anchor name, whatever its stamp (lib/replication.py:55, :78-80):

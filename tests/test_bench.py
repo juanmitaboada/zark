@@ -1967,6 +1967,14 @@ class TestBenchFullShapes:  # pylint: disable=missing-function-docstring
         assert (
             "autoinstall" not in args and "ds=nocloud" in args and "console=ttyS0,115200n8" in args
         )
+        # The live's kernel prints its Secure Boot line to the serial console;
+        # the install's line keeps quiet, and the second entry is untouched.
+        assert args[-1] == "---" and "quiet" not in args and "splash" not in args
+        assert "quiet" in remaster.first_linux_args(remaster.edit_grub_cfg(GRUB_CFG))
+        assert "nomodeset --- quiet splash" in out
+        assert zarkcheck.anchored_check(3, []).ok
+        assert not zarkcheck.anchored_check(0, []).ok
+        assert not zarkcheck.anchored_check(3, ["rpool/x"]).ok
         assert "zfsutils-linux" in inspect_iso.RECOVER_PACKAGES
 
     def test_each_guest_that_came_up_must_have_searched_itself(self):
