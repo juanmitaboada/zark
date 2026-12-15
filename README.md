@@ -159,7 +159,7 @@ It needs Ubuntu 26.04 LTS (GNOME Shell 50) or 26.10 (GNOME Shell 51), and zark 2
 sudo apt install gnome-shell-extension-zark   # from the same PPA; brings zark along
 ```
 
-It has been submitted to [extensions.gnome.org](https://extensions.gnome.org/extension/11491/zark-backup-status/) and is awaiting review there; until it is approved, the PPA is the way to install it.
+It is also on [extensions.gnome.org](https://extensions.gnome.org/extension/11491/zark-backup-status/), for your user only. The PPA package is the recommended way, since it updates with zark.
 
 ## How it compares
 
