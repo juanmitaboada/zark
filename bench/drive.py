@@ -162,11 +162,13 @@ def point_time(point: str) -> datetime | None:
     return datetime.strptime(m.group(1), "%Y-%m-%d_%H:%M:%S").replace(tzinfo=UTC)
 
 
-def point_option_ok(option: str, point: str, slack_s: int = 300) -> bool:
+def point_option_ok(option: str, point: str, slack_s: int = 5) -> bool:
     """
     The restore point option names a complete backup point taken with
     ``point``: zark labels it by its snapshot's creation time
-    (lib/restore_points.py:125-127), seconds from the name's stamp.
+    (lib/restore_points.py:125-127), seconds from the name's stamp (equal or
+    one second apart in runs 46362238432 and 46370015143), while prepare's own
+    point is a minute or more older (68 and 75 s there).
     """
     if "backup point" not in option or "INCOMPLETE" in option or "PARTLY REMOVED" in option:
         return False

@@ -38,6 +38,7 @@ from bench import (
     console,
     drive,
     firmware,
+    full as bench_full,
     inspect_iso,
     iso,
     layout,
@@ -740,6 +741,24 @@ class TestBenchVm:  # pylint: disable=missing-function-docstring
             + bench_run.SSH_TIMEOUT_S
         )
         assert waits < vm.STEPS_BUDGET_S, (waits, vm.STEPS_BUDGET_S)
+        # Mode full's: Q2's path, apt, three USB plugs, the six zark
+        # commands (backup twice), the live's SSH and the recovered boot.
+        limits = bench_full.ZARK_LIMIT_S
+        full_waits = (
+            waits
+            + bench_full.APT_IDLE_TIMEOUT_S
+            + 3 * bench_full.USB_WAIT_S
+            + limits["setup"]
+            + limits["prepare"]
+            + 2 * limits["backup"]
+            + limits["recover"]
+            + limits["finish"]
+            + bench_full.LIVE_SSH_TIMEOUT_S
+            + bench_run.UNLOCK_TIMEOUT_S
+            + bench_run.LOGIN_TIMEOUT_S
+            + bench_run.SSH_TIMEOUT_S
+        )
+        assert full_waits < vm.STEPS_BUDGET_S, (full_waits, vm.STEPS_BUDGET_S)
 
     def test_an_install_whose_monitor_hangs_still_ends(self):  # pylint: disable=too-many-locals
         # install() as run 45147805605 met it: QEMU running, its monitor mute.
@@ -1129,6 +1148,7 @@ class TestBenchFinish:  # pylint: disable=missing-function-docstring
         run.out.mkdir()
         run.work.mkdir()
         run.secrets = [self.SECRET]
+        run.passphrase = self.SECRET
         run.steps.append({"step": "install", "status": 0, "seconds": 1.0, "detail": ""})
         return run
 
@@ -1178,6 +1198,64 @@ class TestBenchFinish:  # pylint: disable=missing-function-docstring
             disk = self._disk(td, b"\0" * 100 + self.SECRET.encode() + b"\0" * 100)
             assert bench_run.finish(run, disk) == 1
             assert not self._marker(run)
+
+    def test_the_images_are_searched_for_the_passphrase_by_name(self):
+        # Wherever the passphrase sits among the secrets, the images are
+        # searched for it, and for no other text secret.
+        with tempfile.TemporaryDirectory() as td:
+            run = self._run(td)
+            self._guest(run, 0)
+            run.secrets = ["the-users-password-for-the-test", self.SECRET]
+            disk = self._disk(td, b"\0" * 100 + self.SECRET.encode() + b"\0" * 100)
+            assert bench_run.finish(run, disk) == 1
+            assert not self._marker(run)
+        with tempfile.TemporaryDirectory() as td:
+            run = self._run(td)
+            self._guest(run, 0)
+            run.secrets = [self.SECRET, "the-users-password-for-the-test"]
+            disk = self._disk(td, b"\0" * 100 + b"the-users-password-for-the-test" + b"\0" * 100)
+            assert bench_run.finish(run, disk) == 0
+            assert self._marker(run)
+
+    def test_finish_runs_in_mode_full_when_the_worktree_removal_raises(self):
+        with tempfile.TemporaryDirectory() as td:
+            run = self._run(td)
+            run.path("seed").mkdir()
+            sh = bench_run.Run.sh
+
+            def failing_sh(self_run, argv, *args, **kwargs):
+                if argv[:1] == ["git"]:
+                    raise OSError("disk full")
+                return sh(self_run, argv, *args, **kwargs)
+
+            with (
+                mock.patch.object(bench_full, "_full_steps", lambda _run, _disk, _booted: None),
+                mock.patch.object(bench_run.Run, "sh", failing_sh),
+                mock.patch.object(bench_full, "finish", wraps=bench_run.finish) as fin,
+            ):
+                try:
+                    bench_full.full_run(run)
+                except OSError:
+                    pass
+                else:
+                    raise AssertionError("the worktree removal's error was swallowed")
+            assert fin.call_count == 1
+            assert not run.path("seed").exists()
+
+    def test_a_vars_file_that_cannot_be_made_is_a_failed_seed_step(self):
+        with tempfile.TemporaryDirectory() as td:
+            run = self._run(td)
+            run.steps.clear()
+            root = Path(td)
+            run.fw = firmware.Firmware(root / "code.fd", root / "absent-vars.fd", root / "d.json")
+            also: list[bool] = []
+            with mock.patch.object(bench_run, "make_secrets", lambda _run: ("p", "w")):
+                made = bench_run.secrets_to_boot(
+                    run, root / "disk.qcow2", [], lambda: also.append(True)
+                )
+            assert made is None and not also
+            assert [(s["step"], s["status"]) for s in run.steps] == [("secrets", 0), ("seed", 1)]
+            assert "absent-vars.fd" in str(run.steps[-1]["detail"])
 
     def test_a_host_search_that_cannot_run_holds_the_upload(self):
         # The disk image is a directory: reading it raises an OSError.
@@ -1611,6 +1689,29 @@ class TestBenchDrive:  # pylint: disable=missing-function-docstring
             raise AssertionError(bad)
         assert not drive.point_option_ok(good, "not-a-point")
 
+    def test_prepares_older_point_is_refused(self):
+        # Run 46362238432: prepare's point 68 s before the backup's.
+        options = [
+            "2026-11-30 06:17:45 UTC  backup point  (19/19 datasets)",
+            "2026-11-30 06:18:53 UTC  backup point  (19/19 datasets)",
+        ]
+        expect = drive.Expect(point="zark_2026-11-30_06:18:53Z")
+        table = drive.TABLES["recover"]
+        row, text = drive.decide(
+            table, "Restore point", _q("choice", default=1, options=options), expect, []
+        )
+        assert row.answer == drive.POINT and text == drive.ENTER
+        try:
+            drive.decide(
+                table, "Restore point", _q("choice", default=0, options=options), expect, []
+            )
+        except drive.Unexpected:
+            pass
+        else:
+            raise AssertionError("prepare's point taken for the backup's")
+        assert drive.point_option_ok(options[1], "zark_2026-11-30_06:18:52Z")
+        assert not drive.point_option_ok(options[1], "zark_2026-11-30_06:18:40Z")
+
     def test_the_disk_is_chosen_by_its_serial_and_only_then_erased(self):
         table = drive.TABLES["recover"]
         expect = drive.Expect(disk_serial="ZB0Q3NEW0001")
@@ -1827,12 +1928,38 @@ class TestBenchZarkCheck:  # pylint: disable=missing-function-docstring
                 continue
             raise AssertionError(wrong)
 
+    def test_the_recovered_datasets_are_the_installed_ones(self):
+        installed = (
+            "bpool\tfilesystem\t1\nbpool@a\tsnapshot\t2\n"
+            "rpool/ROOT/ubuntu\tfilesystem\t1\nrpool/swap\tvolume\t1\n"
+            "rpool/ROOT/ubuntu#zark_1\tbookmark\t3\n"
+        )
+        same = "rpool/swap\tvolume\t9\nbpool\tfilesystem\t9\nrpool/ROOT/ubuntu\tfilesystem\t9\n"
+        assert zarkcheck.dataset_names(installed) == {"bpool", "rpool/ROOT/ubuntu", "rpool/swap"}
+        check = zarkcheck.datasets_check(installed, same)
+        assert check.ok and check.name == "datasets", check
+        missing = zarkcheck.datasets_check(installed, "bpool\tfilesystem\t9\n")
+        assert not missing.ok and "missing: rpool/ROOT/ubuntu, rpool/swap" in missing.detail
+        extra = zarkcheck.datasets_check(installed, same + "rpool/new\tfilesystem\t9\n")
+        assert not extra.ok and "extra: rpool/new" in extra.detail
+        assert not zarkcheck.datasets_check("", "").ok
+
     def test_the_plan_line_and_the_anchors_kept(self):
-        text = "x\nPlan: 3 at point, 1 new\nPlan: 30 incremental, 2 via bookmark, 1 excluded\n"
+        text = "x\nPlan: 3 at point, 1 new\nPlan: 30 incremental, 2 via bookmark, 1 at point\n"
         states = zarkcheck.plan_states(text)
-        assert states == {"incremental": 30, "via bookmark": 2, "excluded": 1}
+        assert states == {"incremental": 30, "via bookmark": 2, "at point": 1}
         assert zarkcheck.anchors_kept(states).ok
-        for lost in ("1 new", "2 rollback", "1 diverged"):
+        assert zarkcheck.anchors_kept({"at point": 2, "incremental": 17}).ok
+        assert not zarkcheck.anchors_kept({}).ok
+        for lost in (
+            "1 new",
+            "2 rollback",
+            "1 diverged",
+            "2 only on backup",
+            "1 modified on backup",
+            "1 excluded",
+            "1 resume",
+        ):
             assert not zarkcheck.anchors_kept(
                 zarkcheck.plan_states(f"Plan: 3 incremental, {lost}")
             ).ok
@@ -2012,6 +2139,7 @@ class TestBenchFullShapes:  # pylint: disable=missing-function-docstring
         run.out.mkdir()
         run.work.mkdir()
         run.secrets = ["s3cret-passphrase-for-the-test"]
+        run.passphrase = run.secrets[0]
         run.guest_seen = True
         run.steps.append({"step": "guest-leak-check", "status": 0, "seconds": 1.0, "detail": ""})
         return run

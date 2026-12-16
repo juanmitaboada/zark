@@ -54,7 +54,7 @@ from bench.qmp import Qmp, QmpError
 from bench.report import Check, all_ok, summary, write_checks
 
 SERIES = "26.04"
-INSTALL_TIMEOUT_S = 3600  # Q2-8a: twice the longest install expected (25 min)
+INSTALL_TIMEOUT_S = 2700  # twice the longest install measured (1309 s, run 46362238432)
 UNLOCK_TIMEOUT_S = 600
 LOGIN_TIMEOUT_S = 600
 SSH_TIMEOUT_S = 300
@@ -96,6 +96,8 @@ class Run:  # pylint: disable=too-many-instance-attributes  # one run's whole st
     iso_wanted: str = ""
     steps: list[dict[str, object]] = field(default_factory=list)
     secrets: list[str] = field(default_factory=list)
+    # The disk passphrase, by name: the only text secret the images are searched for.
+    passphrase: str = ""
     iso_path: Path | None = None
     remastered: Path | None = None
     fw: firmware.Firmware | None = None
@@ -447,6 +449,7 @@ def make_secrets(run: Run) -> tuple[str, str]:
     passphrase = secrets.token_urlsafe(24)
     password = secrets.token_urlsafe(24)
     run.secrets.extend([passphrase, password])
+    run.passphrase = passphrase
     for value in (passphrase, password):
         # GitHub replaces a masked value with *** wherever the log shows it.
         log(f"::add-mask::{value}")
@@ -721,7 +724,7 @@ def host_leak_check(run: Run, disks: list[Path]) -> bool:
     needles.extend(run.byte_secrets)
     hits = [str(p.relative_to(run.out)) for p, _ in leak.scan_tree(run.out, needles)]
     # The images: the passphrase and rpool's raw key (Q2-3a, Q3-5a).
-    in_images = needles[:1] + run.byte_secrets
+    in_images = leak.needles_of([run.passphrase]) + run.byte_secrets
     present = [d for d in disks if d.exists()]
     hits.extend(f"the disk image {d.name}" for d in present if leak.scan_file(d, in_images))
     for hit in hits:
@@ -800,17 +803,42 @@ def probe(run: Run) -> int:
     return status
 
 
-def secrets_and_vars(run: Run) -> tuple[str, str, Path] | None:
-    """The step "secrets", then a fresh vars file: what modes install and full share."""
+def secrets_to_boot(
+    run: Run,
+    disk: Path,
+    booted: list[tuple[subprocess.Popen[bytes], qemu.Machine]],
+    also_seed: Callable[[], None] | None = None,
+) -> tuple[str, Path] | None:
+    """
+    The steps "secrets", "seed", "install" and "installed-boot", which modes
+    install and full share; ``also_seed`` runs in the seed step (mode full's
+    backup disk). The passphrase and the vars file, or None if a step failed.
+    """
     made: list[str] = []
+    vars_file = run.path("vars.fd")
+    image = run.path("seed", "seed.img")
 
     def secrets_step() -> None:
         made.extend(make_secrets(run))
 
-    if not run.step("secrets", secrets_step):
+    def seed_step() -> None:
+        assert run.fw is not None
+        firmware.fresh_vars(run.fw, vars_file)
+        if also_seed is not None:
+            also_seed()
+        make_seed(run, made[0], made[1])
+
+    def boot_step() -> None:
+        booted.append(boot_installed(run, made[0], disk, vars_file))
+
+    if not (
+        run.step("secrets", secrets_step)
+        and run.step("seed", seed_step)
+        and run.step("install", lambda: install(run, image, disk, vars_file))
+        and run.step("installed-boot", boot_step)
+    ):
         return None
-    assert run.fw is not None
-    return made[0], made[1], firmware.fresh_vars(run.fw, run.path("vars.fd"))
+    return made[0], vars_file
 
 
 def _install_steps(
@@ -819,23 +847,7 @@ def _install_steps(
     # The ISO read is cheap (seconds) and names the subiquity each install ran.
     if not (_common(run) and run.step("inspect", lambda: inspect(run))):
         return
-    made = secrets_and_vars(run)
-    if made is None:
-        return
-    passphrase, password, vars_file = made
-    image = run.path("seed", "seed.img")
-
-    def seed_step() -> None:
-        make_seed(run, passphrase, password)
-
-    def boot_step() -> None:
-        booted.append(boot_installed(run, passphrase, disk, vars_file))
-
-    if not (
-        run.step("seed", seed_step)
-        and run.step("install", lambda: install(run, image, disk, vars_file))
-        and run.step("installed-boot", boot_step)
-    ):
+    if secrets_to_boot(run, disk, booted) is None:
         return
     m = booted[0][1]
     # All three only read the guest, so one failing does not stop the others:

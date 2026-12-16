@@ -51,7 +51,6 @@ from bench.run import (
     StepFailed,
     _common,
     _screens,
-    boot_installed,
     check_layout,
     collect,
     finish,
@@ -60,14 +59,12 @@ from bench.run import (
     guest_leak_check,
     guest_reading,
     inspect,
-    install,
     log,
     machine,
-    make_seed,
     power_off,
     prove_secure_boot,
     remaster_iso,
-    secrets_and_vars,
+    secrets_to_boot,
     ssh_argv,
     start,
     unlock_to_ssh,
@@ -84,8 +81,10 @@ LIVE_SSH_TIMEOUT_S = 900
 USB_WAIT_S = 120
 MARKER_BYTES = 1 << 20
 MARKER_PATHS = ("/root/zark-bench-marker", f"/home/{seed.USERNAME}/zark-bench-marker")
-# Each zark command's limit, inside the steps' budget.
-ZARK_LIMIT_S = {"setup": 900, "prepare": 2700, "backup": 1800, "recover": 3600, "finish": 1200}
+# Each zark command's limit, near ten times its longest measured time (runs
+# 46362238432 and 46370015143: setup 10, prepare 85, backup 50, recover 144,
+# finish 39 s), so that mode full's waits fit the steps' budget.
+ZARK_LIMIT_S = {"setup": 300, "prepare": 900, "backup": 600, "recover": 1200, "finish": 600}
 # apt, apt-get, dpkg, apt's daily script and unattended-upgrade itself, not
 # its shutdown helper, which waits for ever by design.
 APT_BUSY = r"(^|/)(apt|apt-get|dpkg|apt\.systemd\.daily)( |$)|/unattended-upgrade( |$)"
@@ -336,7 +335,7 @@ def zark_prepare(run: Run, passphrase: str, m: qemu.Machine) -> None:
 
 def status_record(run: Run, where: str) -> dict[str, object]:
     """status.json kept, and its backup drive's entry."""
-    text = keep_guest(run, where, "status.json", "cat /var/lib/zark/status.json")
+    text = keep_guest(run, f"guest-{where}", "status.json", "cat /var/lib/zark/status.json")
     return zarkcheck.status_drive(text, "backup")
 
 
@@ -527,7 +526,7 @@ def boot_recovered(
 
 
 def recovered_data(run: Run) -> None:
-    """The marker files back, and the drive's anchors on every restored dataset."""
+    """The marker files back, the drive's anchors, and every dataset step 4 had."""
     sums = guest(run, "sha256sum " + " ".join(MARKER_PATHS)).decode("utf-8", "replace")
     found: dict[str, str] = {}
     for line in sums.splitlines():
@@ -540,6 +539,12 @@ def recovered_data(run: Run) -> None:
     snaps = keep_guest(
         run, "guest-recovered", "bpool-snapshots.txt", "zfs list -H -t snapshot -o name -r bpool"
     )
+    # Step 4's listing, taken by collect-installed (SYSTEM_READS).
+    kept = run.out / "guest-installed" / "zfs-all.txt.out"
+    installed = kept.read_text(encoding="utf-8", errors="replace") if kept.exists() else ""
+    recovered = keep_guest(
+        run, "guest-recovered", "datasets.txt", zarkcheck.SYSTEM_READS["zfs-all.txt"]
+    )
     run.checks(
         "recovered-data",
         [
@@ -550,6 +555,7 @@ def recovered_data(run: Run) -> None:
             zarkcheck.anchors_check(
                 bookmarks.splitlines(), snaps.splitlines(), run.drive_guid, run.anchored
             ),
+            zarkcheck.datasets_check(installed, recovered),
         ],
     )
 
@@ -609,22 +615,10 @@ def _full_steps(
         and run.step("inspect", lambda: inspect(run))
     ):
         return
-    made = secrets_and_vars(run)
+    made = secrets_to_boot(run, disk, booted, lambda: make_backup_disk(run))
     if made is None:
         return
-    passphrase, password, vars_file = made
-    image = run.path("seed", "seed.img")
-    make_backup_disk(run)
-
-    def boot_step() -> None:
-        booted.append(boot_installed(run, passphrase, disk, vars_file))
-
-    if not (
-        run.step("seed", lambda: _ignore(make_seed(run, passphrase, password)))
-        and run.step("install", lambda: install(run, image, disk, vars_file))
-        and run.step("installed-boot", boot_step)
-    ):
-        return
+    passphrase, vars_file = made
     m = booted[-1][1]
     q2 = [
         run.step(name, fn)
@@ -661,6 +655,11 @@ def full_run(run: Run) -> int:
         try:
             power_down(run, booted)
         finally:
-            run.sh(["git", "-C", str(REPO), "worktree", "remove", "--force", str(run.work / "src")])
-            status = finish(run, disk)
+            # finish() runs even when the worktree's removal raises.
+            try:
+                run.sh(
+                    ["git", "-C", str(REPO), "worktree", "remove", "--force", str(run.work / "src")]
+                )
+            finally:
+                status = finish(run, disk)
     return status

@@ -27,9 +27,13 @@ from bench.console import clean
 from bench.report import Check
 
 POINT_PREFIX = "zark_"  # zark's lib/replication.py:52
-# Planned states a backup sends without asking (lib/replication.py:172-174),
-# and those that mean the drive lost its common ground with the system.
-LOST_STATES = ("new", "rollback", "diverged")
+# The planned states (lib/replication.py:156-168) of a backup that goes on
+# from the recovered point: any other (new, rollback, diverged, only on
+# backup, modified on backup, excluded, resume) means a dataset lost or
+# changed its common ground with the drive.
+KEPT_STATES = ("incremental", "at point", "via bookmark")
+# The dataset types the recover must bring back, as zfs list names them.
+DATASET_TYPES = ("filesystem", "volume")
 
 
 # What steps 4 and 6 keep of the system (read-only, as root), by file name.
@@ -112,12 +116,34 @@ def plan_states(transcript: str) -> dict[str, int]:
 
 
 def anchors_kept(states: dict[str, int]) -> Check:
-    """The backup after a recover resends nothing in full and rolls nothing back."""
-    lost = {s: n for s, n in states.items() if s in LOST_STATES}
+    """The backup after a recover goes on from the recovered point for every dataset."""
     shown = ", ".join(f"{n} {s}" for s, n in sorted(states.items()))
-    if lost:
-        return Check("anchors-kept", False, f"plan: {shown}")
-    return Check("anchors-kept", True, f"plan: {shown}")
+    ok = bool(states) and all(s in KEPT_STATES for s in states)
+    return Check("anchors-kept", ok, f"plan: {shown}")
+
+
+def dataset_names(listing: str) -> set[str]:
+    """
+    The filesystems and volumes of a ``zfs list -H ... -o name,type[,...]``
+    listing (SYSTEM_READS' zfs-all.txt has creation as a third column).
+    """
+    names: set[str] = set()
+    for line in listing.splitlines():
+        cols = line.split("\t")
+        if len(cols) >= 2 and cols[1] in DATASET_TYPES:
+            names.add(cols[0])
+    return names
+
+
+def datasets_check(installed: str, recovered: str) -> Check:
+    """The recovered system holds the installed system's datasets, name for name."""
+    before, after = dataset_names(installed), dataset_names(recovered)
+    missing, extra = sorted(before - after), sorted(after - before)
+    detail = (
+        f"{len(before)} dataset(s) installed, {len(after)} recovered; "
+        f"missing: {', '.join(missing) or 'none'}; extra: {', '.join(extra) or 'none'}"
+    )
+    return Check("datasets", bool(before) and not missing and not extra, detail)
 
 
 def anchored_by_recover(transcript: str) -> tuple[int, list[str]]:
