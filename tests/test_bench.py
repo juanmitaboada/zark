@@ -1217,6 +1217,28 @@ class TestBenchFinish:  # pylint: disable=missing-function-docstring
             assert bench_run.finish(run, disk) == 0
             assert self._marker(run)
 
+    def test_the_image_search_cannot_run_without_the_passphrase(self):
+        # Searched for rpool's key alone, an image holding the passphrase would pass.
+        with tempfile.TemporaryDirectory() as td:
+            run = self._run(td)
+            self._guest(run, 0)
+            run.passphrase = ""
+            disk = self._disk(td, b"\0" * 100 + self.SECRET.encode() + b"\0" * 100)
+            assert bench_run.finish(run, disk) == 1
+            assert not self._marker(run)
+
+    def test_make_secrets_keeps_the_passphrase_by_name(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            run = bench_run.Run(mode="install", out=root / "out", work=root / "work")
+            run.work.mkdir()
+            # No ssh-keygen: only the secrets in memory are looked at.
+            with mock.patch.object(bench_run.Run, "must", lambda *_args, **_kwargs: ""):
+                passphrase, password = bench_run.make_secrets(run)
+            assert passphrase and password and passphrase != password
+            assert run.passphrase == passphrase
+            assert run.secrets == [passphrase, password]
+
     def test_finish_runs_in_mode_full_when_the_worktree_removal_raises(self):
         with tempfile.TemporaryDirectory() as td:
             run = self._run(td)

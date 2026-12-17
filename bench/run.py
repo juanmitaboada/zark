@@ -722,10 +722,14 @@ def host_leak_check(run: Run, disks: list[Path]) -> bool:
     if run.key is not None and run.key.exists():
         needles.extend(leak.key_needles(run.key.read_text(encoding="utf-8")))
     needles.extend(run.byte_secrets)
+    present = [d for d in disks if d.exists()]
+    if present and run.secrets and not run.passphrase:
+        # Without it the images would be searched for rpool's key alone.
+        log("FAIL the leak check could not run: no passphrase to search the images for")
+        return False
     hits = [str(p.relative_to(run.out)) for p, _ in leak.scan_tree(run.out, needles)]
     # The images: the passphrase and rpool's raw key (Q2-3a, Q3-5a).
     in_images = leak.needles_of([run.passphrase]) + run.byte_secrets
-    present = [d for d in disks if d.exists()]
     hits.extend(f"the disk image {d.name}" for d in present if leak.scan_file(d, in_images))
     for hit in hits:
         log(f"LEAK in {hit}")
