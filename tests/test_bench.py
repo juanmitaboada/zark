@@ -1610,6 +1610,10 @@ class TestBenchWorkflow:  # pylint: disable=missing-function-docstring
     def test_mode_full_is_offered_and_prepared(self):
         text = self._WF.read_text(encoding="utf-8")
         assert "options: [install, full, probe]" in text and "default: install" in text
+        # What the "Run workflow" form shows names no internal label.
+        mode = text[text.index("      mode:\n") : text.index("      iso:\n")]
+        assert "description: install (the install and its checks), full (" in mode
+        assert not re.search(r"\bQ\d", mode), mode
         prep = text[text.index("- name: Prepare the runner") : text.index("- name: Run the bench")]
         assert "BENCH_MODE: ${{ inputs.mode || 'full' }}" in prep
         script = (ROOT / "bench" / "prepare-runner.sh").read_text(encoding="utf-8")

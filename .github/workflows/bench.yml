@@ -24,7 +24,7 @@ on:
         options: [ubuntu-24.04, ubuntu-26.04, both]
         default: ubuntu-24.04
       mode:
-        description: install (Q2's run), full (install, then zark backup and recover), or probe (no install)
+        description: install (the install and its checks), full (install, then zark backup and recover), or probe (no install)
         type: choice
         options: [install, full, probe]
         default: install
