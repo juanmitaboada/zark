@@ -244,6 +244,27 @@ def point_label(listing: str, point: str) -> tuple[int, Check]:
     return label, Check("point-label", True, f"{point} labelled {when}")
 
 
+def timer_check(before: str, after: str) -> Check:
+    """
+    sanoid.timer active after setup; its state before setup recorded, not
+    judged (whether the sanoid package alone leaves it active is not known).
+    """
+    was, now = before.strip() or "-", after.strip() or "-"
+    return Check("sanoid-timer", now == "active", f"sanoid.timer before setup: {was}; after: {now}")
+
+
+def registered_check(text: str, name: str) -> Check:
+    """/etc/zark/known_drives.json holds the drive ``name`` (lib/registry.py:155-170)."""
+    try:
+        doc = json.loads(text)
+    except ValueError as err:
+        return Check("registered", False, f"known_drives.json: {err}")
+    entry = doc.get(name) if isinstance(doc, dict) else None
+    if not isinstance(entry, dict) or not entry.get("guid"):
+        return Check("registered", False, f"known_drives.json has no drive {name!r}")
+    return Check("registered", True, f"{name}, guid {entry['guid']}")
+
+
 def same_digest(name: str, expected: str, actual: str) -> Check:
     """A file read back is the one written before the recover."""
     return Check(name, bool(expected) and expected == actual, f"sha256 {actual or '-'}")

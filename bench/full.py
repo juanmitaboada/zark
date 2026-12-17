@@ -306,9 +306,12 @@ def plug_usb(run: Run, m: qemu.Machine, where: str) -> str:
 
 def zark_setup(run: Run, passphrase: str) -> None:
     """zark setup, then what it says it did."""
+    timer_argv = ssh_argv(run, "systemctl is-active sanoid.timer")
+    # Read by its output: is-active exits non-zero for any state but active.
+    before = run.sh(timer_argv).stdout.decode("utf-8", "replace")
     _, check = run_zark(run, "installed", "setup", "sudo -n zark setup", passphrase, drive.Expect())
     conf = run.sh(ssh_argv(run, "test -s /etc/sanoid/sanoid.conf")).returncode == 0
-    timer = run.sh(ssh_argv(run, "systemctl is-active sanoid.timer")).returncode == 0
+    after = run.sh(timer_argv).stdout.decode("utf-8", "replace")
     snaps = guest(run, "zfs list -H -t snapshot -o name -r rpool/ROOT").decode()
     autosnaps = sum(1 for ln in snaps.splitlines() if "@autosnap_" in ln)
     run.checks(
@@ -316,7 +319,7 @@ def zark_setup(run: Run, passphrase: str) -> None:
         [
             check,
             Check("sanoid-conf", conf, "/etc/sanoid/sanoid.conf"),
-            Check("sanoid-timer", timer, "sanoid.timer active"),
+            zarkcheck.timer_check(before, after),
             Check(
                 "first-snapshots", autosnaps > 0, f"{autosnaps} autosnap_ snapshot(s) in rpool/ROOT"
             ),
@@ -330,7 +333,7 @@ def zark_prepare(run: Run, passphrase: str, m: qemu.Machine) -> None:
     remote = f"sudo -n zark prepare /dev/disk/by-id/{name}"
     _, check = run_zark(run, "installed", "prepare", remote, passphrase, drive.Expect())
     registry = guest(run, "cat /etc/zark/known_drives.json").decode("utf-8", "replace")
-    run.checks("zark-prepare", [check, Check("registered", '"backup"' in registry, "backup")])
+    run.checks("zark-prepare", [check, zarkcheck.registered_check(registry, "backup")])
 
 
 def status_record(run: Run, where: str) -> dict[str, object]:

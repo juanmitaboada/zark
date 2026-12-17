@@ -2045,6 +2045,26 @@ class TestBenchZarkCheck:  # pylint: disable=missing-function-docstring
                 continue
             raise AssertionError(wrong)
 
+    def test_the_timer_is_read_before_and_after_setup(self):
+        for before in ("inactive\n", "active\n", ""):
+            check = zarkcheck.timer_check(before, "active\n")
+            assert check.ok and check.name == "sanoid-timer", check
+            assert f"before setup: {before.strip() or '-'}; after: active" in check.detail
+        for after in ("inactive\n", "failed\n", "activating\n", ""):
+            assert not zarkcheck.timer_check("inactive\n", after).ok, after
+
+    def test_the_drive_is_registered_by_name(self):
+        check = zarkcheck.registered_check('{"backup": {"guid": "123", "drive_id": "x"}}', "backup")
+        assert check.ok and check.name == "registered" and "guid 123" in check.detail, check
+        for wrong in (
+            '{"other": {"guid": "1", "label": "backup"}}',  # the name only as a value
+            '{"backup": {"drive_id": "x"}}',
+            '["backup"]',
+            "{not json",
+            "",
+        ):
+            assert not zarkcheck.registered_check(wrong, "backup").ok, wrong
+
     def test_the_points_label_is_its_be_roots_creation(self):
         point = "zark_2026-11-30_06:18:53Z"
         listing = (
