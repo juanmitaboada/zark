@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime
 from typing import Any
 
 from bench.console import clean
@@ -217,6 +218,30 @@ def last_run_check(drive: dict[str, Any], name: str, after: str = "") -> Check:
     point = str(drive.get("last_backup_point") or "")
     ok = result == "completed" and point.startswith(POINT_PREFIX) and point > after
     return Check(name, ok, f"last_run {result}, last_backup_point {point or '-'}")
+
+
+def point_label(listing: str, point: str) -> tuple[int, Check]:
+    """
+    The label recover gives ``point``: the creation of the boot environment
+    root's snapshot of it (lib/restore_points.py:208-215), from ``zfs list -Hp
+    -t snapshot -o name,creation -r rpool/ROOT``; the root is the one child of
+    rpool/ROOT (lib/backup_layout.py:81-85). 0 when it cannot be read.
+    """
+    found = [
+        fields[1]
+        for fields in (ln.split("\t") for ln in listing.splitlines())
+        if len(fields) == 2
+        and fields[0].endswith(f"@{point}")
+        and fields[0].split("@", 1)[0].count("/") == 2
+        and fields[0].startswith("rpool/ROOT/")
+    ]
+    if not point or len(found) != 1:
+        return 0, Check("point-label", False, f"{len(found)} root snapshot(s) of {point or '-'}")
+    if not found[0].isdigit():
+        return 0, Check("point-label", False, f"creation {found[0]!r} of {point}")
+    label = int(found[0])
+    when = datetime.fromtimestamp(label, UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+    return label, Check("point-label", True, f"{point} labelled {when}")
 
 
 def same_digest(name: str, expected: str, actual: str) -> Check:

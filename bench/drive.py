@@ -146,6 +146,9 @@ class Expect:
     """What a command's answers depend on."""
 
     point: str = ""  # zark_YYYY-MM-DD_HH:MM:SSZ, the restore point recover must offer
+    # Its label: the creation (epoch seconds) of the boot environment root's
+    # snapshot of that point, read after the backup; 0 accepts no option.
+    point_label: int = 0
     disk_serial: str = ""  # the blank disk recover must erase
 
 
@@ -154,30 +157,22 @@ def norm(text: str) -> str:
     return " ".join(text.split())
 
 
-def point_time(point: str) -> datetime | None:
-    """The UTC time in a backup point's name, or None."""
-    m = re.fullmatch(r"zark_(\d{4}-\d\d-\d\d_\d\d:\d\d:\d\d)Z", point)
-    if not m:
-        return None
-    return datetime.strptime(m.group(1), "%Y-%m-%d_%H:%M:%S").replace(tzinfo=UTC)
-
-
-def point_option_ok(option: str, point: str, slack_s: int = 5) -> bool:
+def point_option_ok(option: str, label: int) -> bool:
     """
-    The restore point option names a complete backup point taken with
-    ``point``: zark labels it by its snapshot's creation time
-    (lib/restore_points.py:125-127), seconds from the name's stamp (equal or
-    one second apart in runs 46362238432 and 46370015143), while prepare's own
-    point is a minute or more older (68 and 75 s there).
+    The restore point option is the complete backup point labelled ``label``:
+    zark labels each point by its boot environment root's snapshot's creation
+    (lib/restore_points.py:208-215), which can be seconds after the point's
+    stamp when the backup first waits for sanoid (lib/engine.py:213-225), so
+    the label is read, not inferred from the name. Prepare's own point is
+    older, so it is refused by value.
     """
     if "backup point" not in option or "INCOMPLETE" in option or "PARTLY REMOVED" in option:
         return False
-    when = point_time(point)
     m = re.search(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC", option)
-    if when is None or m is None:
+    if m is None:
         return False
     shown = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC)
-    return abs((shown - when).total_seconds()) <= slack_s
+    return int(shown.timestamp()) == label
 
 
 def disk_option(options: list[str], serial: str) -> int:
@@ -215,8 +210,11 @@ def decide(
         default = question.get("default")
         if not isinstance(default, int) or not 0 <= default < len(options):
             raise Unexpected(f"no default restore point: {options}")
-        if not point_option_ok(options[default], expect.point):
-            raise Unexpected(f"the default restore point is not {expect.point}: {options}")
+        if not point_option_ok(options[default], expect.point_label):
+            raise Unexpected(
+                f"the default restore point is not {expect.point}"
+                f" (label {expect.point_label}): {options}"
+            )
         return row, ENTER
     if row.answer == DISK:
         return row, str(disk_option(options, expect.disk_serial) + 1)

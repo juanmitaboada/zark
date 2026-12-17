@@ -119,9 +119,11 @@ class Run:  # pylint: disable=too-many-instance-attributes  # one run's whole st
     tarball: Path | None = None
     zark_version: str = ""
     marker_sha256: str = ""
-    # Step 4's backup point and its drive's pool GUID; how many datasets
+    # Step 4's backup point, the label recover gives it (its boot environment
+    # root's snapshot's creation), its drive's pool GUID; how many datasets
     # recover anchored for that drive.
     point: str = ""
+    point_label: int = 0
     drive_guid: str = ""
     anchored: int = 0
 

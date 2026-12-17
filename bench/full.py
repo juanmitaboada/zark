@@ -349,6 +349,9 @@ def zark_backup(run: Run, passphrase: str, where: str, after: str = "") -> bytes
     if where == "installed":
         run.point = str(entry.get("last_backup_point") or "")
         run.drive_guid = str(entry.get("guid") or "")
+        listing = guest(run, "zfs list -Hp -t snapshot -o name,creation -r rpool/ROOT").decode()
+        run.point_label, label = zarkcheck.point_label(listing, run.point)
+        checks.append(label)
     else:
         text = console.clean(output).decode("utf-8", "replace")
         try:
@@ -462,7 +465,7 @@ def zark_recover(run: Run, passphrase: str, m: qemu.Machine) -> None:
     plug_usb(run, m, "guest-live")
     scp_to_guest(run, run.tarball, f"/tmp/{run.tarball.name}")
     guest(run, f"tar xzf /tmp/{run.tarball.name} -C /tmp")
-    expect = drive.Expect(point=run.point, disk_serial=NEW_DISK_SERIAL)
+    expect = drive.Expect(point=run.point, point_label=run.point_label, disk_serial=NEW_DISK_SERIAL)
     output, check = run_zark(
         run, "live", "recover", "sh -c 'cd /tmp/zark && sudo -n ./zark recover'", passphrase, expect
     )

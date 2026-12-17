@@ -31,6 +31,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest import mock
 
@@ -1639,6 +1640,11 @@ def _q(kind: str, **fields: object) -> dict[str, object]:
     }
 
 
+def _label(utc: str) -> int:
+    """A restore point label (epoch seconds) for ``YYYY-MM-DD HH:MM:SS`` UTC."""
+    return int(datetime.strptime(utc, "%Y-%m-%d %H:%M:%S").replace(tzinfo=UTC).timestamp())
+
+
 class _Pty:
     """A scripted pty for drive.Session: each read takes the next event."""
 
@@ -1693,7 +1699,7 @@ class TestBenchDrive:  # pylint: disable=missing-function-docstring
         good = "2026-11-24 06:03:03 UTC  backup point  (40/40 datasets)"
         options = ["2026-11-24 05:50:00 UTC  backup point  (40/40 datasets)", good]
         q = _q("choice", default=1, options=options)
-        expect = drive.Expect(point=point)
+        expect = drive.Expect(point=point, point_label=_label("2026-11-24 06:03:03"))
         row, text = drive.decide(
             drive.TABLES["recover"], "Restore point (newest is the default):", q, expect, []
         )
@@ -1709,7 +1715,7 @@ class TestBenchDrive:  # pylint: disable=missing-function-docstring
             except drive.Unexpected:
                 continue
             raise AssertionError(bad)
-        assert not drive.point_option_ok(good, "not-a-point")
+        assert not drive.point_option_ok(good, 0)
 
     def test_prepares_older_point_is_refused(self):
         # Run 46362238432: prepare's point 68 s before the backup's.
@@ -1717,7 +1723,9 @@ class TestBenchDrive:  # pylint: disable=missing-function-docstring
             "2026-11-30 06:17:45 UTC  backup point  (19/19 datasets)",
             "2026-11-30 06:18:53 UTC  backup point  (19/19 datasets)",
         ]
-        expect = drive.Expect(point="zark_2026-11-30_06:18:53Z")
+        expect = drive.Expect(
+            point="zark_2026-11-30_06:18:53Z", point_label=_label("2026-11-30 06:18:53")
+        )
         table = drive.TABLES["recover"]
         row, text = drive.decide(
             table, "Restore point", _q("choice", default=1, options=options), expect, []
@@ -1731,8 +1739,32 @@ class TestBenchDrive:  # pylint: disable=missing-function-docstring
             pass
         else:
             raise AssertionError("prepare's point taken for the backup's")
-        assert drive.point_option_ok(options[1], "zark_2026-11-30_06:18:52Z")
-        assert not drive.point_option_ok(options[1], "zark_2026-11-30_06:18:40Z")
+        # Exact: one second either way is another point.
+        assert not drive.point_option_ok(options[1], _label("2026-11-30 06:18:52"))
+        assert not drive.point_option_ok(options[1], _label("2026-11-30 06:18:54"))
+
+    def test_the_point_labelled_after_sanoids_wait_is_accepted(self):
+        # zark waited twice for sanoid (5 s each) before the snapshot: the label
+        # is 10 s after the name's stamp, and that option is step 4's point.
+        options = [
+            "2026-11-30 06:17:45 UTC  backup point  (19/19 datasets)",
+            "2026-11-30 06:19:03 UTC  backup point  (19/19 datasets)",
+        ]
+        expect = drive.Expect(
+            point="zark_2026-11-30_06:18:53Z", point_label=_label("2026-11-30 06:19:03")
+        )
+        q = _q("choice", default=1, options=options)
+        row, text = drive.decide(drive.TABLES["recover"], "Restore point", q, expect, [])
+        assert row.answer == drive.POINT and text == drive.ENTER
+        # Without a label read, no option is taken.
+        try:
+            drive.decide(
+                drive.TABLES["recover"], "Restore point", q, drive.Expect(point=expect.point), []
+            )
+        except drive.Unexpected as err:
+            assert "label 0" in str(err)
+        else:
+            raise AssertionError("an option accepted with no label")
 
     def test_the_disk_is_chosen_by_its_serial_and_only_then_erased(self):
         table = drive.TABLES["recover"]
@@ -1949,6 +1981,27 @@ class TestBenchZarkCheck:  # pylint: disable=missing-function-docstring
             except zarkcheck.ReadBackError:
                 continue
             raise AssertionError(wrong)
+
+    def test_the_points_label_is_its_be_roots_creation(self):
+        point = "zark_2026-11-30_06:18:53Z"
+        listing = (
+            f"rpool/ROOT@{point}\t1796019530\n"
+            f"rpool/ROOT/ubuntu_abc@{point}\t1796019543\n"
+            f"rpool/ROOT/ubuntu_abc/var@{point}\t1796019544\n"
+            f"bpool/BOOT/ubuntu_abc@{point}\t1796019545\n"
+            "rpool/ROOT/ubuntu_abc@autosnap_2026-11-30_06:00:01_hourly\t1796018401\n"
+        )
+        label, check = zarkcheck.point_label(listing, point)
+        assert label == 1796019543 and check.ok and check.name == "point-label", check
+        assert "2026-11-30 06:19:03 UTC" in check.detail, check
+        for wrong in (
+            "",  # none
+            listing + f"rpool/ROOT/ubuntu_def@{point}\t1796019543\n",  # two roots
+            f"rpool/ROOT/ubuntu_abc@{point}\t-\n",  # not a number
+        ):
+            label, check = zarkcheck.point_label(wrong, point)
+            assert label == 0 and not check.ok, wrong
+        assert zarkcheck.point_label(listing, "")[0] == 0
 
     def test_the_recovered_datasets_are_the_installed_ones(self):
         installed = (
