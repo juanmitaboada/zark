@@ -1910,7 +1910,16 @@ class TestBenchDrive:  # pylint: disable=missing-function-docstring
         assert not pty.written
 
     def test_an_unexpected_read_ends_the_command_with_eof(self):
-        pty = _Pty([b"  Type IUNDERSTAND to continue anyway: ", *QUIET, b"\r\n", None, None])
+        pty = _Pty(
+            [
+                b"  Type IUNDERSTAND to continue anyway: ",
+                *QUIET,
+                b"\r\nzark: nobody answered\r\n",
+                None,
+                None,
+            ]
+        )
+        transcript = io.BytesIO()
         session = drive.Session(
             drive.TABLES["recover"],
             drive.Expect(),
@@ -1920,14 +1929,68 @@ class TestBenchDrive:  # pylint: disable=missing-function-docstring
                 "Type IUNDERSTAND to continue anyway:", _q("word", word="IUNDERSTAND")
             ),
             "pw",
-            io.BytesIO(),
+            transcript,
             clock=pty.clock,
         )
         out = session.run(600)
         assert pty.written == [b"\x04"] and "IUNDERSTAND" in out.unexpected
         assert out.asked[-1]["answer"] == "EOF"
+        # What zark printed after the end-of-file is the step's diagnosis.
+        assert b"zark: nobody answered" in transcript.getvalue()
         check = drive.verdict("recover", 1, b"", out)
         assert not check.ok and "unexpected read" in check.detail and "never asked" in check.detail
+
+    def test_a_prompt_of_an_unknown_shape_ends_as_an_unexpected_read(self):
+        # 33 s of quiet output after a prompt no PROMPT_TAILS entry matches.
+        pty = _Pty([b"Continue? (yes/no) ", *([None] * 132), b"\r\nzark: stopped\r\n"])
+        question = _q("yes_no", default=False)
+        transcript = io.BytesIO()
+        out = drive.Session(
+            drive.TABLES["recover"],
+            drive.Expect(),
+            pty.read,
+            pty.write,
+            lambda: _progress_doc("Continue?", question),
+            "pw",
+            transcript,
+            clock=pty.clock,
+        ).run(600)
+        assert pty.written == [b"\x04"] and not out.timed_out
+        assert out.unexpected == "unknown prompt: 'Continue?'"
+        assert out.asked == [{"waiting_for": "Continue?", "question": question, "answer": "EOF"}]
+        assert b"zark: stopped" in transcript.getvalue()
+        assert pty.t - 100.0 < drive.IDLE_S + 15, pty.t  # not the 600 s limit
+
+    def test_a_quiet_command_that_reads_nothing_is_left_alone(self):
+        polls: list[str] = []
+
+        def poll() -> str:
+            polls.append("")
+            return _progress_doc(None)
+
+        quiet = [None] * 160  # 40 s
+        pty = _Pty([b"sending rpool/ROOT\r\n", *quiet, b"sending rpool/USERDATA\r\n", *quiet])
+        out = drive.Session(
+            (), drive.Expect(), pty.read, pty.write, poll, "pw", io.BytesIO(), clock=pty.clock
+        ).run(75)
+        assert out.timed_out and not pty.written and not out.unexpected
+        assert len(polls) == 2  # once per quiet stretch, not once a second
+
+    def test_the_read_just_answered_is_not_taken_for_an_unknown_one(self):
+        # progress.json still shows the read answered while zark works on quietly.
+        table = (drive.Row("yes_no", "Go on?", "y", required=True),)
+        pty = _Pty([b"Go on?\r\n    [y/N]: ", *QUIET, b"y\r\n", *([None] * 160), b""])
+        out = drive.Session(
+            table,
+            drive.Expect(),
+            pty.read,
+            pty.write,
+            lambda: _progress_doc("Go on?", _q("yes_no", default=False)),
+            "pw",
+            io.BytesIO(),
+            clock=pty.clock,
+        ).run(600)
+        assert pty.written == [b"y\n"] and not out.unexpected and not out.timed_out
 
     def test_a_command_that_never_ends_is_cut(self):
         pty = _Pty([None] * 100)

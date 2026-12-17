@@ -50,6 +50,11 @@ DISK = "<the blank disk>"
 QUIET_S = 1.5
 # After an unexpected question's end-of-file: how long zark gets to end.
 GRACE_S = 120.0
+# Quiet this long with nothing answered: progress.json is read once whatever
+# the screen shows, as a prompt of a shape PROMPT_TAILS lacks would never be
+# polled. By then the file is current (one write a second, a heartbeat every
+# 2 s: lib/progress.py:61-62).
+IDLE_S = 30.0
 # Kept of the output since the last answer: enough for any prompt line.
 _TAIL_BYTES = 4096
 
@@ -307,6 +312,7 @@ class Session:  # pylint: disable=too-many-instance-attributes  # one command's 
     transcript: BinaryIO
     clock: Callable[[], float] = time.monotonic
     quiet_s: float = QUIET_S
+    idle_s: float = IDLE_S
 
     def run(self, limit_s: float) -> Outcome:
         """Until the command's output ends, or ``limit_s``; ends it on an unexpected read."""
@@ -315,6 +321,7 @@ class Session:  # pylint: disable=too-many-instance-attributes  # one command's 
         last_data = self.clock()
         deadline = last_data + limit_s
         polled_at = 0.0
+        idle_polled = False  # the one read of progress.json since the last output
         while True:
             now = self.clock()
             if now >= deadline:
@@ -328,8 +335,14 @@ class Session:  # pylint: disable=too-many-instance-attributes  # one command's 
                 self.transcript.write(data)
                 since = (since + data)[-_TAIL_BYTES:]
                 last_data = now
+                idle_polled = False
                 continue
             if out.unexpected or not since or now - last_data < self.quiet_s:
+                continue
+            if not idle_polled and now - last_data >= self.idle_s:
+                idle_polled = True
+                if self._unknown(out):
+                    since = b""
                 continue
             if not on_prompt(since) or now - polled_at < 1.0:
                 continue
@@ -351,13 +364,7 @@ class Session:  # pylint: disable=too-many-instance-attributes  # one command's 
         try:
             row, text = decide(self.table, waiting_for, question, self.expect, out.rows)
         except Unexpected as err:
-            out.unexpected = str(err)
-            out.asked.append({"waiting_for": waiting_for, "question": question, "answer": "EOF"})
-            # zark reads end-of-file as nobody there (lib/log.py:551, :726, :746, :793).
-            self.write(b"\x04")
-            deadline = self.clock() + GRACE_S
-            while self.clock() < deadline and self.read(1.0) != b"":
-                pass
+            self._end(out, str(err), waiting_for, question)
             return True
         out.rows.append(row)
         shown = PASSPHRASE if text == PASSPHRASE else text
@@ -365,6 +372,33 @@ class Session:  # pylint: disable=too-many-instance-attributes  # one command's 
         value = self.passphrase if text == PASSPHRASE else text
         self.write((value + "\n").encode())
         return True
+
+    def _unknown(self, out: Outcome) -> bool:
+        """After the idle time: a read zark waits on is unexpected; True once ended."""
+        seen = parse_progress(self.poll())
+        if seen is None:
+            return False
+        waiting_for, question = seen
+        last = out.asked[-1] if out.asked else {}
+        if last.get("waiting_for") == waiting_for and last.get("question") == question:
+            # progress.json still shows the read just answered.
+            return False
+        self._end(out, f"unknown prompt: {norm(waiting_for)!r}", waiting_for, question)
+        return True
+
+    def _end(self, out: Outcome, why: str, waiting_for: str, question: dict[str, Any]) -> None:
+        """End-of-file for a read the table does not answer; zark's last words kept."""
+        out.unexpected = why
+        out.asked.append({"waiting_for": waiting_for, "question": question, "answer": "EOF"})
+        # zark reads end-of-file as nobody there (lib/log.py:551, :726, :746, :793).
+        self.write(b"\x04")
+        deadline = self.clock() + GRACE_S
+        while self.clock() < deadline:
+            data = self.read(1.0)
+            if data == b"":
+                return
+            if data:
+                self.transcript.write(data)
 
 
 def verdict(command: str, status: int, transcript: bytes, outcome: Outcome) -> Check:
