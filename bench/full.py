@@ -352,8 +352,10 @@ def zark_backup(run: Run, passphrase: str, where: str, after: str = "") -> bytes
     if where == "installed":
         run.point = str(entry.get("last_backup_point") or "")
         run.drive_guid = str(entry.get("guid") or "")
-        listing = guest(run, "zfs list -Hp -t snapshot -o name,creation -r rpool/ROOT").decode()
-        run.point_label, label = zarkcheck.point_label(listing, run.point)
+        listing = guest(
+            run, "zfs list -Hp -t snapshot,bookmark -o name,creation -r rpool/ROOT"
+        ).decode()
+        run.point_label, label = zarkcheck.point_label(listing, run.point, run.drive_guid)
         checks.append(label)
     else:
         text = console.clean(output).decode("utf-8", "replace")

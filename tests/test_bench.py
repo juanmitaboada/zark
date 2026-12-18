@@ -2070,25 +2070,33 @@ class TestBenchZarkCheck:  # pylint: disable=missing-function-docstring
             assert not zarkcheck.registered_check(wrong, "backup").ok, wrong
 
     def test_the_points_label_is_its_be_roots_creation(self):
-        point = "zark_2026-11-30_06:18:53Z"
-        listing = (
+        point, guid = "zark_2026-11-30_06:18:53Z", "5787486423869618926"
+        anchor = f"zark_{guid}_2026-11-30_06:18:53Z"
+        noise = (
             f"rpool/ROOT@{point}\t1796019530\n"
-            f"rpool/ROOT/ubuntu_abc@{point}\t1796019543\n"
-            f"rpool/ROOT/ubuntu_abc/var@{point}\t1796019544\n"
-            f"bpool/BOOT/ubuntu_abc@{point}\t1796019545\n"
+            f"rpool/ROOT/ubuntu_abc/var#{anchor}\t1796019544\n"
+            f"bpool/BOOT/ubuntu_abc@{anchor}\t1796019545\n"
+            "rpool/ROOT/ubuntu_abc#zark_42_2026-11-30_06:18:53Z\t1796019546\n"
             "rpool/ROOT/ubuntu_abc@autosnap_2026-11-30_06:00:01_hourly\t1796018401\n"
         )
-        label, check = zarkcheck.point_label(listing, point)
-        assert label == 1796019543 and check.ok and check.name == "point-label", check
-        assert "2026-11-30 06:19:03 UTC" in check.detail, check
+        root_snap = f"rpool/ROOT/ubuntu_abc@{point}\t1796019543\n"
+        root_mark = f"rpool/ROOT/ubuntu_abc#{anchor}\t1796019543\n"
+        # After a verified backup only the anchor is left (the run's case);
+        # before, only the snapshot; in between both, with one creation.
+        for listing in (noise + root_mark, noise + root_snap, noise + root_snap + root_mark):
+            label, check = zarkcheck.point_label(listing, point, guid)
+            assert label == 1796019543 and check.ok and check.name == "point-label", listing
+            assert "2026-11-30 06:19:03 UTC" in check.detail, check
         for wrong in (
-            "",  # none
-            listing + f"rpool/ROOT/ubuntu_def@{point}\t1796019543\n",  # two roots
-            f"rpool/ROOT/ubuntu_abc@{point}\t-\n",  # not a number
+            noise,  # none: rpool/ROOT itself, a child, bpool, another drive's anchor
+            noise + root_mark + f"rpool/ROOT/ubuntu_def#{anchor}\t1796019543\n",  # two roots
+            noise + root_snap + root_mark.replace("1796019543", "1796019550"),  # two times
+            f"rpool/ROOT/ubuntu_abc#{anchor}\t-\n",  # not a number
         ):
-            label, check = zarkcheck.point_label(wrong, point)
+            label, check = zarkcheck.point_label(wrong, point, guid)
             assert label == 0 and not check.ok, wrong
-        assert zarkcheck.point_label(listing, "")[0] == 0
+        assert zarkcheck.point_label(noise + root_mark, "", guid)[0] == 0
+        assert zarkcheck.point_label(noise + root_mark, point, "")[0] == 0
 
     def test_the_recovered_datasets_are_the_installed_ones(self):
         installed = (
